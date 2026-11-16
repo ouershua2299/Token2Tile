@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>Paper</b> (arXiv link coming soon) &nbsp;·&nbsp;
+  <a href="https://arxiv.org/abs/2611.17930"><b>Paper (arXiv:2611.17930)</b></a> &nbsp;·&nbsp;
   <a href="#quick-start"><b>Quick start</b></a> &nbsp;·&nbsp;
   <a href="docs/configuration.md"><b>Configuration</b></a> &nbsp;·&nbsp;
   <a href="token2tile/operator/README.md"><b>Operator</b></a> &nbsp;·&nbsp;
@@ -175,6 +175,7 @@ by the next call. See [`token2tile/operator/README.md`](token2tile/operator/READ
 @article{wu2026token2tile,
   title  = {Token2Tile: Token-Wise Sparse Attention with Tile Execution through a Low-Rank Space for Video DiTs},
   author = {Wu, Xuecheng and Feng, Aichen and Chen, Jinyan and Zhao, Qingjie and Lai, Julien},
+  journal = {arXiv preprint arXiv:2611.17930},
   year   = {2026}
 }
 ```
