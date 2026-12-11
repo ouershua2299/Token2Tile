@@ -27,12 +27,19 @@ the paper) and reused in between; outputs are never cached. `fast_assign.py` and
 | `select_union` | `run_packed`, `run_split_packed` | cluster scores `gl [H, N, C_K]`, cluster sizes, per-query token budget `ns` -> packed union bitmap `[H, C_Q, C_K/8]` and per-row selected counts. The `split` variant caps rows per CUDA block for imbalanced query clusters. |
 | `kmeans_maintain` | `run`, `run_vstats_gather` | projected `QU`, `KU`, values, previous centroids -> labels, updated centroids, counts, permutations, cluster-ordered values and value sums. `pin_tail` reserves the last key cluster for pinned context tokens. |
 
-Each kernel is compiled on first use with `torch.utils.cpp_extension.load` for `sm_90a` (flags in `deploy_step.py`).
+Each kernel is compiled on first use with `torch.utils.cpp_extension.load` targeting the active GPU architecture (`sm_90a` on Hopper, `sm_120a` on RTX PRO 6000 Blackwell; flags in `deploy_step.py`).
+
+## SM120 Low-Precision Modes (`precision="fp8" | "nvfp4"`)
+
+On Blackwell `SM120a`, `MaskedStepDeploy` adds two native low-precision execution paths alongside `precision="bf16"`:
+
+- **`precision="fp8"` (`Arm 4e` Full 8/8 FP8 V4)**: `kmeans_maintain/src/quant_arm4e.cuh` + `tile_attn/src/arm4e_fp8_kernels.cuh` (`K-Smooth` + `FWHT-128` + `1×64` FP8 `QK` + 0-SFU `ExpCast-FP8` + Per-Head `V-Smooth` + unified `pin_tail` + `192T` 2-CTA/SM Warp-Specialized pipeline).
+- **`precision="nvfp4"` (Zero-Pad 4-bit NVFP4 V16)**: `kmeans_maintain/src/quant_nvfp4_zp.cuh` + `tile_attn/src/nvfp4_zp_kernels.cuh` (`0%` 16-token padding + `K-Smooth` + K-SmoothQuant + `RHT-128` + `16× OMMA.SF.16864.e2m1` QK + Per-Head `V-Smooth` FP8 PV + 3-Stage WS / 3-CTA regime dispatch + unified `pin_tail`).
+- Both low-precision modes share `tail_mma_sm120_fp8_kernel` V2 (3-CTA/SM `.ca` L1-cached `sumv`/`cks`, 163 regs, `0B` spill) and support dynamic mode switching + TAPS via `T2T_QUANT_MODE_FILE`. See [`docs/sm120_low_precision.md`](../../docs/sm120_low_precision.md) for full benchmarks and accuracy numbers.
 
 ## Fixed limits
 
-Head dimension 128; 2048 key clusters; Hopper (SM90) only; batch 1; non-causal attention; selector packing assumes
-fewer than 524,288 tokens per rank.
+Head dimension 128; 2048 key clusters; Hopper (`SM90a`) / Blackwell (`SM120a`); batch 1; non-causal attention; selector packing assumes fewer than 524,288 tokens per rank.
 
 Other entry points in the kernel sources are not used by the operator.
 
