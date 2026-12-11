@@ -37,6 +37,7 @@ __device__ __forceinline__ uint8_t nv4zp_ue4m3_ceil_inv_kmm(float x, float &inv_
 }
 
 __device__ __forceinline__ uint16_t nv4zp_cvt_e2m1x4_kmm(float a0, float a1, float a2, float a3) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1000)
     uint16_t out;
     asm volatile(
         "{\n"
@@ -48,6 +49,10 @@ __device__ __forceinline__ uint16_t nv4zp_cvt_e2m1x4_kmm(float a0, float a1, flo
         : "=h"(out)
         : "f"(a0), "f"(a1), "f"(a2), "f"(a3));
     return out;
+#else
+    (void)a0; (void)a1; (void)a2; (void)a3;
+    return 0u;
+#endif
 }
 
 // Pass 1a (V2 High-MLP): 256T (8 warps x 32 lanes, 4 cols/lane) -> ~40 regs, 1024T/SM, ~1.65 TB/s GDDR7!

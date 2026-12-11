@@ -26,12 +26,17 @@ __device__ __forceinline__ void mma_nvfp4_m16n8k64_zp(
     uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
     uint32_t b0, uint32_t b1,
     uint32_t sfa, uint32_t sfb) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1000)
   asm volatile(
       "mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue4m3 "
       "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3}, "
       "%10, {0, 0}, %11, {0, 0};\n"
       : "+f"(d0), "+f"(d1), "+f"(d2), "+f"(d3)
       : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1), "r"(sfa), "r"(sfb));
+#else
+  (void)d0; (void)d1; (void)d2; (void)d3;
+  (void)a0; (void)a1; (void)a2; (void)a3; (void)b0; (void)b1; (void)sfa; (void)sfb;
+#endif
 }
 
 __device__ __forceinline__ void apply_rht128_sign_attn(
@@ -47,6 +52,7 @@ __device__ __forceinline__ void apply_rht128_sign_attn(
 }
 
 __device__ __forceinline__ uint16_t nv4zp_cvt_e2m1x4(float a0, float a1, float a2, float a3) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1000)
   uint16_t out;
   asm volatile(
       "{\n"
@@ -58,11 +64,16 @@ __device__ __forceinline__ uint16_t nv4zp_cvt_e2m1x4(float a0, float a1, float a
       : "=h"(out)
       : "f"(a0), "f"(a1), "f"(a2), "f"(a3));
   return out;
+#else
+  (void)a0; (void)a1; (void)a2; (void)a3;
+  return 0u;
+#endif
 }
 
 __device__ __forceinline__ uint32_t nv4zp_cvt_e2m1x8(
     float a0, float a1, float a2, float a3,
     float a4, float a5, float a6, float a7) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1000)
   uint32_t out;
   asm volatile(
       "{\n"
@@ -77,6 +88,10 @@ __device__ __forceinline__ uint32_t nv4zp_cvt_e2m1x8(
       : "f"(a0), "f"(a1), "f"(a2), "f"(a3),
         "f"(a4), "f"(a5), "f"(a6), "f"(a7));
   return out;
+#else
+  (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+  return 0u;
+#endif
 }
 
 // Fast ZERO-fdiv UE4M3 ceil of 2^(delta + 8) -> dec & log2_dec (only 1 call per row per tile!)
@@ -866,7 +881,6 @@ void attn_kernel_sm120_nvfp4_zp_3cta(const Nv4ZpArgs A) {
   const int tr_boff16_col = (tr_tg >= 4) ? 16 : 0;
   const int tr_bin16_col = (tr_tg & 3) * 4;
   const int tr_d0 = tr_dg * 8;
-  const int tr_rot = lane & 3;                    // cyclic write shift -> 0 bank conflicts on STS.32!
 
   const int k_row_in16 = ((mat >= 2) ? 8 : 0) + r8;
   const int k_c16_off  = (mat & 1);

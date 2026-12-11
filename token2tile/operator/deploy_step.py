@@ -184,6 +184,9 @@ class MaskedStepDeploy:
             raise ValueError("the kernels require C=2048 and D=128")
         self.H, self.N, self.CQ, self.C, self.D, self.r = H, N, CQ, C, D, r
         self.precision = str(precision).lower()
+        if self.precision in ("nvfp4", "nvfp4_zp") and torch.cuda.is_available():
+            if torch.cuda.get_device_capability(device)[0] < 10:
+                raise RuntimeError("precision='nvfp4' requires Blackwell (SM100+/SM120a) GPU")
         self._mode_file = os.environ.get("T2T_QUANT_MODE_FILE", "").strip()
         self._mode_cache = (0.0, "")
         alloc_all = bool(self._mode_file)
@@ -441,7 +444,7 @@ class MaskedStepDeploy:
 
             if use_nv4_active:
                 _ft_env = os.environ.get("T2T_NV4ZP_FP8_TAIL")
-                _ft_default = not (self.N < 20000 or self.H >= 24)
+                _ft_default = (not is_bf16) or not (self.N < 20000 or self.H >= 24)
                 use_fp8_tail = ((_ft_env != "0") if _ft_env is not None else _ft_default) and (self.sumv_fp8 is not None)
                 uqt_key = "UqT_bf16" if is_bf16 else "UqT_fp16"
                 uqt_mat = snap.get(uqt_key)
@@ -471,17 +474,23 @@ class MaskedStepDeploy:
                             self.QU, cks, self.sumv_fp8, self.sumv_scale_ch,
                             counts, union_bits, qlab_cur, qperm, self.tailw_t,
                             self.tile_attn_out, CQ, sinks_f32, q, uqt_mat)
-                    else:
+                    elif is_bf16:
                         self.tile_attn_ext.run_tail_merge(
                             self._attn_out_buf, self._attn_lse_buf,
                             self._QU_bf16, cks_tail, self._kmm_sumv_bf16,
                             counts, union_bits, qlab_cur, qperm, lam_s, self.tailw_t,
-                            self.tile_attn_out, CQ, sinks_f32,
-                            q if is_bf16 else None, uqt_mat if is_bf16 else None)
+                            self.tile_attn_out, CQ, sinks_f32, q, uqt_mat)
+                    else:
+                        torch.bmm(q, state["Uq"], out=self.QU)
+                        self.tile_attn_ext.run_tail_merge(
+                            self._attn_out_buf, self._attn_lse_buf,
+                            self.QU, cks, self._kmm_sumv_bf16.to(torch.float16),
+                            counts, union_bits, qlab_cur, qperm, lam_s, self.tailw_t,
+                            self.tile_attn_out, CQ, sinks_f32)
                     out = self.tile_attn_out
             elif use_fp8_active:
                 _ft_env = os.environ.get("T2T_ARM4E_FP8_TAIL")
-                _ft_default = not (self.N < 20000 or self.H >= 24)
+                _ft_default = (not is_bf16) or not (self.N < 20000 or self.H >= 24)
                 use_fp8_tail = ((_ft_env != "0") if _ft_env is not None else _ft_default) and (self.sumv_fp8 is not None)
                 if use_fp8_tail:
                     # Single-Stream Zero-BMM Reuse: fuse QU = Q @ UqT into FP8 tail prologue!
@@ -543,11 +552,19 @@ class MaskedStepDeploy:
                             tile_sizes, counts, union_bits, qperm,
                             self._attn_out_buf, self._attn_lse_buf,
                             tile_attn_plan, False, self.pin_tail)
-                        self.tile_attn_ext.run_tail_merge(
-                            self._attn_out_buf, self._attn_lse_buf,
-                            self._QU_bf16, cks_tail, self._kmm_sumv_bf16,
-                            counts, union_bits, qlab_cur, qperm, lam_s, self.tailw_t,
-                            self.tile_attn_out, CQ, sinks_f32, q if is_bf16 else None, uqt_mat if is_bf16 else None)
+                        if is_bf16:
+                            self.tile_attn_ext.run_tail_merge(
+                                self._attn_out_buf, self._attn_lse_buf,
+                                self._QU_bf16, cks_tail, self._kmm_sumv_bf16,
+                                counts, union_bits, qlab_cur, qperm, lam_s, self.tailw_t,
+                                self.tile_attn_out, CQ, sinks_f32, q, uqt_mat)
+                        else:
+                            torch.bmm(q, state["Uq"], out=self.QU)
+                            self.tile_attn_ext.run_tail_merge(
+                                self._attn_out_buf, self._attn_lse_buf,
+                                self.QU, cks, self._kmm_sumv_bf16.to(torch.float16),
+                                counts, union_bits, qlab_cur, qperm, lam_s, self.tailw_t,
+                                self.tile_attn_out, CQ, sinks_f32)
                         out = self.tile_attn_out
             elif not use_fp8_active and not use_nv4_active:
                 if is_bf16:
@@ -769,7 +786,7 @@ class MaskedStepDeploy:
 
         if use_nv4_active:
             _ft_env_r = os.environ.get("T2T_NV4ZP_FP8_TAIL")
-            _ft_def_r = not (self.N < 20000 or self.H >= 24)
+            _ft_def_r = (not is_bf16) or not (self.N < 20000 or self.H >= 24)
             use_fp8_tail_r = ((_ft_env_r != "0") if _ft_env_r is not None else _ft_def_r) and (self.sumv_fp8 is not None)
             with torch.cuda.stream(s1):
                 s1.wait_event(self.evt_gather)
@@ -783,7 +800,7 @@ class MaskedStepDeploy:
                 self.evt_tail_ready.record(s1)
         elif use_fp8_active:
             _ft_env_r = os.environ.get("T2T_ARM4E_FP8_TAIL")
-            _ft_def_r = not (self.N < 20000 or self.H >= 24)
+            _ft_def_r = (not is_bf16) or not (self.N < 20000 or self.H >= 24)
             use_fp8_tail_r = ((_ft_env_r != "0") if _ft_env_r is not None else _ft_def_r) and (self.sumv_fp8 is not None)
             with torch.cuda.stream(s1):
                 s1.wait_event(self.evt_gather)
@@ -860,9 +877,10 @@ class MaskedStepDeploy:
                         counts, union_bits, qlab_cur, qperm, self.tailw_t,
                         self.tile_attn_out, CQ, sinks_f32)
                 else:
+                    sumv_t = self._kmm_sumv_bf16 if is_bf16 else self._kmm_sumv_bf16.to(torch.float16)
                     self.tile_attn_ext.run_tail_merge(
                         self._attn_out_buf, self._attn_lse_buf,
-                        qu_tail, cks_tail, self._kmm_sumv_bf16,
+                        qu_tail, cks_tail, sumv_t,
                         counts, union_bits, qlab_cur, qperm, lam_s, self.tailw_t,
                         self.tile_attn_out, CQ, sinks_f32)
             elif use_fp8_active:
@@ -882,9 +900,10 @@ class MaskedStepDeploy:
                         counts, union_bits, qlab_cur, qperm, self.tailw_t,
                         self.tile_attn_out, CQ, sinks_f32)
                 else:
+                    sumv_t = self._kmm_sumv_bf16 if is_bf16 else self._kmm_sumv_bf16.to(torch.float16)
                     self.tile_attn_ext.run_tail_merge(
                         self._attn_out_buf, self._attn_lse_buf,
-                        qu_tail, cks_tail, self._kmm_sumv_bf16,
+                        qu_tail, cks_tail, sumv_t,
                         counts, union_bits, qlab_cur, qperm, lam_s, self.tailw_t,
                         self.tile_attn_out, CQ, sinks_f32)
             elif self._cfg_on:
